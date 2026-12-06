@@ -59,8 +59,20 @@ class TestEndToEndRideFeatures(unittest.TestCase):
         self.assertGreaterEqual(out["empty_positive_buckets"], 1)
         self.assertIn("FUTURE_TIMESTAMP_LEAK", out["quarantine_reasons"])
         self.assertIn("FUTURE_COMPLETION_LEAK", out["quarantine_reasons"])
-        self.assertTrue(out["ood_zone_resolution"]["ood_rejected"])
-        self.assertEqual(out["timed_out_zone_resolution"]["tier"], "CITY_GLOBAL_PRIOR")
+        ood_entry = out["ood_zone_resolution"]
+        self.assertTrue(ood_entry["backfill"]["ood_rejected"])
+        self.assertEqual(
+            ood_entry["admission"]["decision"],
+            "EXIT_DISPATCH",
+            "OOD tunnel must not keep dispatching even with a prior fallback feature",
+        )
+        self.assertEqual(ood_entry["admission"]["reason"], "OOD_MAHALANOBIS_REJECTED")
+        self.assertEqual(out["timed_out_zone_resolution"]["backfill"]["tier"], "CITY_GLOBAL_PRIOR")
+        self.assertEqual(out["timed_out_zone_resolution"]["admission"]["decision"], "EXIT_DISPATCH")
+        self.assertEqual(
+            out["timed_out_zone_resolution"]["admission"]["reason"],
+            "PRIOR_CONFIDENCE_FLOOR_SHORTFALL",
+        )
         self.assertTrue(out["invariance_audit"]["passed"])
 
     def test_cli_watermark_and_pack_commands(self) -> None:
@@ -70,9 +82,16 @@ class TestEndToEndRideFeatures(unittest.TestCase):
         self.assertTrue(wm_out["gate_summary"]["conservation_ok"])
         self.assertIn("zone_cbd_01", wm_out["persisted_watermarks"])
 
-        pack_out = self._run_cli(["--db", self.db_path, "pack"])
+        # Fresh DB so the earlier watermark seeding does not turn the pack window sparse.
+        pack_db = str(Path(self.tmpdir.name) / "pack.sqlite3")
+        pack_out = self._run_cli(["--db", pack_db, "pack"])
         self.assertEqual(pack_out["command"], "pack")
-        self.assertEqual(pack_out["packed_batch"]["batch_size"], 6)
+        admission = pack_out["dispatch_admission"]
+        self.assertEqual(admission["realtime_count"], 4)
+        self.assertEqual(admission["prior_count"], 1)
+        self.assertEqual(admission["exited_count"], 1)
+        self.assertEqual(pack_out["packed_batch"]["batch_size"], 5)
+        self.assertEqual(admission["exited_request_ids"], ["disp_006"])
         self.assertTrue(pack_out["invariance_audit"]["passed"])
 
     def test_http_dispatch_all_endpoints_and_conflict_handling(self) -> None:
@@ -114,6 +133,27 @@ class TestEndToEndRideFeatures(unittest.TestCase):
             code, runs_body = dispatch("GET", "/api/lineage/runs", context=ctx)
             self.assertEqual(code, 200)
             self.assertEqual(runs_body["count"], 1)
+
+            code, admit_body = dispatch("POST", "/api/dispatch/admit", payload={"batch_id": "api_admit"}, context=ctx)
+            self.assertEqual(code, 200)
+            admission = admit_body["dispatch_admission"]
+            self.assertEqual(admission["exited_count"], 1)
+            self.assertEqual(admission["exited_request_ids"], ["disp_006"])
+            # The earlier /api/pipeline/run already sealed this same window, so this admit call replays.
+            self.assertTrue(admission["sealed_existing"])
+            self.assertEqual(admission["new_receipt_count"], 0)
+            self.assertEqual(admission["replayed_receipt_count"], 6)
+            self.assertEqual(admission["capacity_units_consumed"], 0)
+
+            code, receipts_body = dispatch("GET", "/api/dispatch/receipts?limit=50", context=ctx)
+            self.assertEqual(code, 200)
+            self.assertEqual(receipts_body["receipt_count"], 6)
+
+            code, late_body = dispatch("GET", "/api/dispatch/late-arrivals?limit=50", context=ctx)
+            self.assertEqual(code, 200)
+            # Replayed degraded stream re-delivers events the sealed window already consumed;
+            # those are not new late evidence, so nothing is appended and no receipt is rewritten.
+            self.assertEqual(late_body["count"], 0)
         finally:
             ctx.close()
 

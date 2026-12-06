@@ -29,6 +29,10 @@ class DispatchBatchPackerService:
             scoring_weights=[float(w) for w in weights],
         )
 
+    @property
+    def invariance_atol(self) -> float:
+        return self._engine._invariance_atol
+
     @staticmethod
     def _parse_requests(
         requests: Sequence[DispatchFeatureRequest | dict[str, Any]],

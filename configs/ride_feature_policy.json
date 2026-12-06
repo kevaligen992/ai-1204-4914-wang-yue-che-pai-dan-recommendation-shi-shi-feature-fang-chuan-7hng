@@ -48,6 +48,14 @@
     "ood_surge_bounds": [0.5, 6.0],
     "min_calibrated_confidence": 0.55
   },
+  "dispatch_admission": {
+    "min_regional_prior_confidence": 0.55,
+    "min_city_prior_confidence": 0.58,
+    "reject_ood_signal": true,
+    "allow_city_fallback_when_region_missing": true,
+    "allow_sparse_blended": true,
+    "allow_prior_target_zone": true
+  },
   "batch_packer": {
     "pad_value": 0.0,
     "max_seq_len": 16,

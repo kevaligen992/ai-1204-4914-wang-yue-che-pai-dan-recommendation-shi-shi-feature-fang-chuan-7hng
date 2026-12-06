@@ -66,6 +66,11 @@ def run_demo_command(
             "manifest": result.manifest.to_dict(),
             "invariance_audit": result.invariance_audit,
             "backfill_calibration": result.backfill_summary["calibration"],
+            "dispatch_admission_counts": {
+                "realtime": result.admission_summary["realtime_count"],
+                "prior": result.admission_summary["prior_count"],
+                "exited": result.admission_summary["exited_count"],
+            },
             "packed_batch_summary": {
                 "batch_id": result.packed_batch["batch_id"],
                 "batch_size": result.packed_batch["batch_size"],
@@ -129,8 +134,10 @@ def run_degraded_command(
             "quarantine_reasons": result.isolator_summary["reason_counts"],
             "empty_positive_buckets": result.isolator_summary["empty_positive_bucket_count"],
             "welford_const_zone": result.encoding_summary["snapshots"].get("zone_surge_const"),
-            "ood_zone_resolution": result.backfill_summary["resolved_zones"].get("zone_ood_tunnel"),
-            "timed_out_zone_resolution": result.backfill_summary["resolved_zones"].get("zone_empty_dock"),
+            "ood_zone_resolution": result.zone_dossier.get("zone_ood_tunnel"),
+            "timed_out_zone_resolution": result.zone_dossier.get("zone_empty_dock"),
+            "dispatch_admission": result.admission_summary,
+            "zone_dossier": result.zone_dossier,
             "invariance_audit": result.invariance_audit,
         }
     finally:
@@ -196,6 +203,7 @@ def run_pack_command(
             "status": "ok",
             "packed_batch": result.packed_batch,
             "invariance_audit": result.invariance_audit,
+            "dispatch_admission": result.admission_summary,
         }
     finally:
         store.close()
@@ -233,6 +241,25 @@ def run_lineage_command(
         store.close()
 
 
+def run_receipts_command(
+    db_path: str | None = None,
+    request_id: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Inspect sealed dispatch receipts, window seals, and rejected late arrivals."""
+    store, service = _build_service(db_path)
+    try:
+        return {
+            "command": "receipts",
+            "status": "ok",
+            "receipts": service.dispatch_admission.list_receipts(request_id=request_id, limit=limit),
+            "window_seals": service.dispatch_admission.list_seals(limit=limit),
+            "late_arrivals": service.dispatch_admission.list_late_arrivals(limit=limit),
+        }
+    finally:
+        store.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ride_eta_features",
@@ -258,6 +285,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_lin.add_argument("--run-id", default=None, help="Specific run_id to inspect or export.")
     p_lin.add_argument("--export-path", default=None, help="Output JSON path for atomic run export.")
     p_lin.add_argument("--limit", type=int, default=20, help="Max runs to list.")
+
+    p_rcpt = sub.add_parser("receipts", help="Inspect dispatch admission receipts, window seals, and late arrivals.")
+    p_rcpt.add_argument("--request-id", default=None, help="Filter receipts by dispatch request id.")
+    p_rcpt.add_argument("--limit", type=int, default=100, help="Max rows to list.")
     return parser
 
 
@@ -272,6 +303,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = run_watermark_command(stream_path=args.stream, db_path=args.db)
     elif args.command == "pack":
         payload = run_pack_command(stream_path=args.stream, requests_path=args.requests, db_path=args.db)
+    elif args.command == "receipts":
+        payload = run_receipts_command(
+            db_path=args.db,
+            request_id=args.request_id,
+            limit=args.limit,
+        )
     elif args.command == "lineage":
         payload = run_lineage_command(
             db_path=args.db,

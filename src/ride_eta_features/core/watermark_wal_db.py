@@ -148,6 +148,53 @@ CREATE TABLE IF NOT EXISTS lineage_runs (
     manifest_json TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS dispatch_window_seals (
+    seal_id TEXT PRIMARY KEY,
+    window_base_id TEXT NOT NULL,
+    window_start REAL NOT NULL,
+    window_end REAL NOT NULL,
+    request_cutoff_ts REAL NOT NULL,
+    stream_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    rules_fingerprint TEXT NOT NULL,
+    sealed_at REAL NOT NULL,
+    rulings_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dispatch_seal_window
+    ON dispatch_window_seals(window_base_id, config_fingerprint, rules_fingerprint);
+
+CREATE TABLE IF NOT EXISTS dispatch_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    window_base_id TEXT NOT NULL,
+    seal_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    status TEXT NOT NULL,
+    capacity_units INTEGER NOT NULL,
+    recorded_at REAL NOT NULL,
+    payload_json TEXT NOT NULL,
+    UNIQUE(request_id, window_base_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dispatch_receipt_window
+    ON dispatch_receipts(window_base_id, decision);
+
+CREATE TABLE IF NOT EXISTS late_arrivals (
+    late_id TEXT PRIMARY KEY,
+    stream_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    zone_id TEXT NOT NULL,
+    window_base_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    recorded_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_late_arrivals_window
+    ON late_arrivals(window_base_id, stream_id);
 """
 
 
@@ -221,6 +268,9 @@ class WatermarkWalStore:
             "transform_versions",
             "feature_cache_meta",
             "lineage_runs",
+            "dispatch_window_seals",
+            "dispatch_receipts",
+            "late_arrivals",
         )
         counts: dict[str, int] = {}
         with self.connection() as conn:

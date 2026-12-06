@@ -13,6 +13,7 @@ from ride_eta_features.core.watermark_wal_db import (
     canonical_digest,
 )
 from ride_eta_features.delayed_ping_isolator.contracts import IsolatorBatchReport
+from ride_eta_features.dispatch_admission.contracts import AdmissionBatchReport
 from ride_eta_features.dispatch_batch_packer.contracts import (
     BatchInvarianceAudit,
     DispatchFeatureBatch,
@@ -77,6 +78,7 @@ class LineageLedgerEngine:
         backfill_result: BackfillBatchResult,
         packed_batch: DispatchFeatureBatch,
         invariance_audit: BatchInvarianceAudit,
+        admission_report: AdmissionBatchReport | None = None,
         export_dir: str | Path | None = None,
     ) -> LineageRunManifest:
         """Build full lineage manifest, store in SQLite WAL, and optionally export atomically to JSON."""
@@ -110,6 +112,24 @@ class LineageLedgerEngine:
             live_zone_count=backfill_result.live_zone_count,
             backfilled_zone_count=backfill_result.backfilled_zone_count,
             ood_rejected_count=backfill_result.ood_rejected_count,
+            admitted_zone_count=(
+                len(backfill_result.resolved_zones)
+                if admission_report is None
+                else sum(
+                    1
+                    for r in admission_report.zone_rulings.values()
+                    if r.decision.value != "EXIT_DISPATCH"
+                )
+            ),
+            exited_zone_count=(
+                0
+                if admission_report is None
+                else sum(
+                    1
+                    for r in admission_report.zone_rulings.values()
+                    if r.decision.value == "EXIT_DISPATCH"
+                )
+            ),
             batch_id=packed_batch.batch_id,
             batch_size=packed_batch.batch_size,
             batch_checksum=packed_batch.batch_checksum,
@@ -117,6 +137,29 @@ class LineageLedgerEngine:
             max_batch_invariance_diff=max(
                 invariance_audit.max_vector_abs_diff,
                 invariance_audit.max_score_abs_diff,
+            ),
+            admission_window_base_id="" if admission_report is None else admission_report.window_base_id,
+            admission_sealed_existing=False if admission_report is None else admission_report.sealed_existing,
+            admission_new_receipt_count=0 if admission_report is None else admission_report.new_receipt_count,
+            admission_replayed_receipt_count=0 if admission_report is None else admission_report.replayed_receipt_count,
+            admission_duplicate_request_ids=() if admission_report is None else admission_report.duplicate_request_ids,
+            admission_realtime_count=0 if admission_report is None else admission_report.realtime_count,
+            admission_prior_count=0 if admission_report is None else admission_report.prior_count,
+            admission_exited_count=0 if admission_report is None else admission_report.exited_count,
+            admission_capacity_units=0 if admission_report is None else admission_report.capacity_units_consumed,
+            exited_zone_ids=(
+                ()
+                if admission_report is None
+                else tuple(
+                    z
+                    for z, r in sorted(admission_report.zone_rulings.items())
+                    if r.decision.value == "EXIT_DISPATCH"
+                )
+            ),
+            late_arrival_count=(
+                0
+                if admission_report is None
+                else int(admission_report.late_arrival_report.get("record_count", 0))
             ),
             export_path=None,
             created_at=now_ts,

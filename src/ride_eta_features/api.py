@@ -29,8 +29,11 @@ ROUTE_TABLE: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/features/encode", "summary": "Compute Welford rolling zone supply features"},
     {"method": "POST", "path": "/api/features/backfill", "summary": "Backfill timed-out/OOD zones with calibrated priors"},
     {"method": "POST", "path": "/api/dispatch/pack", "summary": "Pack dispatch feature batch with invariance audit"},
+    {"method": "POST", "path": "/api/dispatch/admit", "summary": "Rule zone dispatch eligibility and issue idempotent receipts"},
     {"method": "POST", "path": "/api/pipeline/run", "summary": "Execute full M1-M7 feature pipeline and record lineage"},
     {"method": "GET", "path": "/api/lineage/runs", "summary": "List persisted feature lineage runs"},
+    {"method": "GET", "path": "/api/dispatch/receipts", "summary": "List dispatch receipts and window seals"},
+    {"method": "GET", "path": "/api/dispatch/late-arrivals", "summary": "List telemetry rejected after window seal"},
 ]
 
 
@@ -203,6 +206,7 @@ def dispatch(
             return HTTPStatus.OK, {
                 "packed_batch": res.packed_batch,
                 "invariance_audit": res.invariance_audit,
+                "dispatch_admission": res.admission_summary,
             }
 
         if verb == "POST" and route == "/api/pipeline/run":
@@ -223,6 +227,42 @@ def dispatch(
                 export_dir=body.get("export_dir", ctx.export_dir),
             )
             return HTTPStatus.OK, res.to_dict()
+
+        if verb == "POST" and route == "/api/dispatch/admit":
+            stream = body.get("stream") or _default_sample_json("trip_stream_degraded.json")
+            priors = body.get("priors") or _default_sample_json("zone_historical_priors.json")
+            versions = body.get("versions") or _default_sample_json("transform_versions.json")
+            requests_list = body.get("requests")
+            if requests_list is None:
+                requests_list = _default_sample_json("dispatch_requests.json")["requests"]
+            res = ctx.service.execute_pipeline(
+                stream_payload=stream,
+                priors_payload=priors,
+                versions_payload=versions,
+                requests_payload=requests_list,
+                batch_id=str(body.get("batch_id", "api_admit_batch")),
+            )
+            return HTTPStatus.OK, {
+                "dispatch_admission": res.admission_summary,
+                "packed_batch": res.packed_batch,
+                "invariance_audit": res.invariance_audit,
+                "zone_dossier": res.zone_dossier,
+            }
+
+        if verb == "GET" and route == "/api/dispatch/receipts":
+            request_id = query.get("request_id", [None])[0]
+            limit = int(query.get("limit", ["100"])[0])
+            receipts = ctx.service.dispatch_admission.list_receipts(request_id=request_id, limit=limit)
+            return HTTPStatus.OK, {
+                "receipt_count": len(receipts),
+                "receipts": receipts,
+                "window_seals": ctx.service.dispatch_admission.list_seals(limit=limit),
+            }
+
+        if verb == "GET" and route == "/api/dispatch/late-arrivals":
+            limit = int(query.get("limit", ["100"])[0])
+            rows = ctx.service.dispatch_admission.list_late_arrivals(limit=limit)
+            return HTTPStatus.OK, {"count": len(rows), "late_arrivals": rows}
 
         if verb == "GET" and route == "/api/lineage/runs":
             run_id = query.get("run_id", [None])[0]

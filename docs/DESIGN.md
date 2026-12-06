@@ -19,6 +19,7 @@
 | 特征算子世代路由与失效 | 发布/路由算子版本，拦截生效时间窗重叠并校验 DAG 无环与配置指纹失效 | `POST /api/versions/register` | `src/ride_eta_features/transform_ver_router/version_engine.py` `src/ride_eta_features/transform_ver_router/contracts.py` `src/ride_eta_features/transform_ver_router/service.py` | `tests/test_transform_ver_router.py` |
 | 滚动供需 Welford 编码器 | 对有效历史轨迹做 Welford 单趟均值方差归一化，按版本指纹失效陈旧缓存 | `POST /api/features/encode` | `src/ride_eta_features/rolling_supply_encoder/welford_encoder.py` `src/ride_eta_features/rolling_supply_encoder/contracts.py` `src/ride_eta_features/rolling_supply_encoder/service.py` | `tests/test_rolling_supply_encoder.py` |
 | 区域先验兜底与 OOD 校准 | 对超时/稀疏区域执行三级历史先验回退，温度缩放校准置信度并拒识极端路况 OOD | `POST /api/features/backfill` | `src/ride_eta_features/zone_prior_backfill/prior_calibrator.py` `src/ride_eta_features/zone_prior_backfill/contracts.py` `src/ride_eta_features/zone_prior_backfill/service.py` | `tests/test_zone_prior_backfill.py` |
+| 派单准入裁定与回执 | 按请求截断时间窗裁定区域实时/先验/退出资格，密封窗口并签发幂等回执 | `POST /api/dispatch/admit` | `src/ride_eta_features/dispatch_admission/admission_engine.py` `src/ride_eta_features/dispatch_admission/contracts.py` `src/ride_eta_features/dispatch_admission/service.py` | `tests/test_dispatch_admission.py` |
 | 派单特征批不变装配器 | 将变长轨迹动态 Padding 拼批并保证 `batch=1` 与混长短拼批输出严格一致 | `POST /api/dispatch/pack` | `src/ride_eta_features/dispatch_batch_packer/batch_packer.py` `src/ride_eta_features/dispatch_batch_packer/contracts.py` `src/ride_eta_features/dispatch_batch_packer/service.py` | `tests/test_dispatch_batch_packer.py` |
 | 跨模块特征血缘台账 | 校验全链路事件守恒，落盘 SQLite WAL 运行清单并原子导出 JSON 证据 | `POST /api/pipeline/run` | `src/ride_eta_features/ride_feature_lineage/lineage_ledger.py` `src/ride_eta_features/ride_feature_lineage/contracts.py` `src/ride_eta_features/ride_feature_lineage/service.py` | `tests/test_ride_feature_lineage.py` |
 
@@ -35,6 +36,8 @@
 | 空集与零正样本安全评测 | 某区域评估桶全负样本或零预测命中；直觉处理易导致：算 Recall/F1/PR-AUC 触发 0/0 异常或用 100% 准确率掩盖风险 | 显式输出 `EMPTY_POSITIVE_BUCKET` / `NO_RELEVANT_HITS` 状态码与空桶计数 | `src/ride_eta_features/delayed_ping_isolator/isolator_engine.py:164` | `tests/test_delayed_ping_isolator.py::TestDelayedPingIsolator::test_empty_positive_bucket_safe_metrics` |
 | 置信度校准与分布外拒识 | 未校准过自信分数叠加隧道 GPS 飘移等极端 OOD 路况；直觉处理易导致：高置信放行 265 km/h 与 5400s ETA 异常值污染排序 | 网格+三分搜索拟合温度缩放降低 ECE，结合 Mahalanobis 与物理边界触发 `ood_rejected` 回退 | `src/ride_eta_features/zone_prior_backfill/prior_calibrator.py:96` | `tests/test_zone_prior_backfill.py::TestZonePriorBackfill::test_ood_extreme_road_condition_triggers_explicit_rejection` |
 | 单条与拼批推理结果一致性 | 短轨迹与长轨迹混批动态 Padding 装配；直觉处理易导致：跨样本统计或未掩码 Padding 污染池化向量导致单条与拼批不一致 | 仅用锁定区域先验归一化并对 `valid_mask==1` 做掩码注意力池化，误差 `<1e-6` | `src/ride_eta_features/dispatch_batch_packer/batch_packer.py:54` | `tests/test_dispatch_batch_packer.py::TestDispatchBatchPacker::test_batch1_vs_mixed_length_padded_batch6_invariance` |
+| 高峰异常区域派单准入 | 超时区域可用先验保运力，但 OOD 区继续派单会把司机送进失真区；全部退出又会丢失高峰运力 | 区域裁定三分：实时（需已结算窗口）/ 先验（需区域级或达标城市兜底证据）/ 退出（OOD、置信度不足、无覆盖）；城市兜底使用更严格置信度门槛 | `src/ride_eta_features/dispatch_admission/admission_engine.py:72` | `tests/test_dispatch_admission.py::TestZoneAdmissionRuling::test_city_fallback_is_not_equivalent_to_regional_prior` |
+| 请求号重试与晚到回写 | 同请求号重试重复派单记录或占两次运力；同窗晚到数据回写已发结果 | `(request_id, window_base_id)` 唯一回执 + 窗口裁定密封；重试返回原回执且零运力，晚到仅登记 | `src/ride_eta_features/dispatch_admission/admission_engine.py:497` | `tests/test_dispatch_admission.py::TestLateArrivalIsolation::test_late_batch_does_not_rewrite_issued_receipt` |
 | 版本与参数变更缓存自动失效 | 修改算子参数或上游 DAG 拓扑后静默复用旧聚合缓存或出现依赖环；直觉处理易导致：训练推理特征错位或拓扑解析死循环 | 3 色 DFS 检环并计算 `code_version + params + upstream` 指纹，变更自动驱逐旧缓存 | `src/ride_eta_features/transform_ver_router/version_engine.py:30` | `tests/test_transform_ver_router.py::TestTransformVersionRouter::test_param_update_changes_fingerprint_and_evicts_stale_cache` |
 
 ## 4. 核心不变式与一致性约束
@@ -42,6 +45,7 @@
 - 事件守恒不变量：每次流水线执行严格校验 `ingested_total == valid_encoded + quarantined_late + future_blocked + out_of_window`，偏差 `discrepancy == 0`。
 - 防穿越不变量：修改或追加 `event_ts > cutoff` 或 `completion_ts > cutoff` 的事件不改变任意区域的特征输出与单调水位线。
 - 批不变不变量：`batch=1` 逐条装配与 `batch=6` 混长短动态 Padding 装配在融合向量与派单打分上的最大绝对误差 `<= 1e-6`。
+- 派单准入不变量：`dispatch_receipts` 以 `(request_id, window_base_id)` 唯一，重试不新增回执、不占运力；窗口密封后晚到数据只入 `late_arrivals`，已发回执的特征/分数/裁定不可变。
 - 原子落盘不变量：血缘清单通过临时文件 `fsync` + `os.replace` 原子写入，保证并发读取无半截 JSON。
 
 ## 5. 运行边界与非目标范围

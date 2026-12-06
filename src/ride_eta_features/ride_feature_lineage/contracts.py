@@ -42,11 +42,24 @@ class LineageRunManifest:
     live_zone_count: int = 0
     backfilled_zone_count: int = 0
     ood_rejected_count: int = 0
+    admitted_zone_count: int = 0
+    exited_zone_count: int = 0
     batch_id: str = ""
     batch_size: int = 0
     batch_checksum: str = ""
     batch_invariance_passed: bool = True
     max_batch_invariance_diff: float = 0.0
+    admission_window_base_id: str = ""
+    admission_sealed_existing: bool = False
+    admission_new_receipt_count: int = 0
+    admission_replayed_receipt_count: int = 0
+    admission_duplicate_request_ids: tuple[str, ...] = ()
+    admission_realtime_count: int = 0
+    admission_prior_count: int = 0
+    admission_exited_count: int = 0
+    admission_capacity_units: int = 0
+    exited_zone_ids: tuple[str, ...] = ()
+    late_arrival_count: int = 0
     export_path: str | None = None
     created_at: float = 0.0
 
@@ -67,11 +80,24 @@ class LineageRunManifest:
             "live_zone_count": self.live_zone_count,
             "backfilled_zone_count": self.backfilled_zone_count,
             "ood_rejected_count": self.ood_rejected_count,
+            "admitted_zone_count": self.admitted_zone_count,
+            "exited_zone_count": self.exited_zone_count,
             "batch_id": self.batch_id,
             "batch_size": self.batch_size,
             "batch_checksum": self.batch_checksum,
             "batch_invariance_passed": self.batch_invariance_passed,
             "max_batch_invariance_diff": self.max_batch_invariance_diff,
+            "admission_window_base_id": self.admission_window_base_id,
+            "admission_sealed_existing": self.admission_sealed_existing,
+            "admission_new_receipt_count": self.admission_new_receipt_count,
+            "admission_replayed_receipt_count": self.admission_replayed_receipt_count,
+            "admission_duplicate_request_ids": list(self.admission_duplicate_request_ids),
+            "admission_realtime_count": self.admission_realtime_count,
+            "admission_prior_count": self.admission_prior_count,
+            "admission_exited_count": self.admission_exited_count,
+            "admission_capacity_units": self.admission_capacity_units,
+            "exited_zone_ids": list(self.exited_zone_ids),
+            "late_arrival_count": self.late_arrival_count,
             "export_path": self.export_path,
             "created_at": self.created_at,
         }
@@ -88,6 +114,8 @@ class PipelineExecutionResult:
     backfill_summary: dict[str, Any]
     packed_batch: dict[str, Any]
     invariance_audit: dict[str, Any]
+    admission_summary: dict[str, Any] = field(default_factory=dict)
+    zone_dossier: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -98,4 +126,6 @@ class PipelineExecutionResult:
             "backfill_summary": self.backfill_summary,
             "packed_batch": self.packed_batch,
             "invariance_audit": self.invariance_audit,
+            "admission_summary": self.admission_summary,
+            "zone_dossier": self.zone_dossier,
         }

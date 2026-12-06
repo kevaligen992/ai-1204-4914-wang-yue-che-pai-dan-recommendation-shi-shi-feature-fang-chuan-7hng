@@ -75,8 +75,17 @@ class TestRideFeatureLineage(unittest.TestCase):
             cons.ingested_total,
             cons.valid_encoded + cons.quarantined_late + cons.future_blocked + cons.out_of_window,
         )
-        self.assertGreaterEqual(result.manifest.ood_rejected_count, 1)
+        # OOD zones keep their evidence in the dossier but are ruled out of dispatch.
+        self.assertEqual(
+            result.manifest.exited_zone_ids,
+            ("zone_empty_dock", "zone_ood_tunnel", "zone_surge_const"),
+        )
+        self.assertGreaterEqual(result.manifest.exited_zone_count, 2)
+        self.assertGreaterEqual(result.manifest.admitted_zone_count, 1)
         self.assertGreaterEqual(result.manifest.backfilled_zone_count, 2)
+        ood_ruling = result.admission_summary["zone_rulings"]["zone_ood_tunnel"]
+        self.assertEqual(ood_ruling["decision"], "EXIT_DISPATCH")
+        self.assertTrue(ood_ruling["ood_rejected"])
 
     def test_atomic_json_export_roundtrip_integrity(self) -> None:
         """Exported lineage JSON is written atomically without leftover temp files and matches SQLite state."""

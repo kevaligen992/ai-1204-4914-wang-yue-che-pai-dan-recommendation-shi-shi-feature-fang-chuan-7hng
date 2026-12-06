@@ -62,6 +62,20 @@ $$\sigma^2 = \max\left(0,\, \frac{M_{2,n}}{n}\right), \quad s_{\varepsilon} = \s
 - 掩码注意力权重仅在 `valid_mask[t] == 1` 位置计算 max-shifted Softmax；Padding 位完全隔离。
 - 容限要求：`batch=1` 逐条装配与混长短动态 Padding 拼批的融合特征及打分最大绝对误差 $\le 10^{-6}$（实测 $\le 10^{-9}$）。
 
+### 2.7 派单准入裁定与回执幂等（M8）
+
+对每个请求截断时间窗 $[t_{\text{cutoff}} - W, t_{\text{cutoff}})$ 内的区域，按同一份冻结证据裁定三类派单资格：
+
+| 裁定 | 条件 | 回执 |
+|---|---|---|
+| `LIVE_REALTIME` | 区域窗口已结算（`zone_watermarks.watermark_ts >= cutoff - allowed_lateness`）且实时聚合通过 OOD 筛查 | `ACCEPTED`，`capacity_units = 1` |
+| `PRIOR_BACKFILL` | OOD 未触发，先验层级为区域时段/行政区（置信度 $\ge$ `min_regional_prior_confidence`），或经许可的城市兜底（置信度 $\ge$ `min_city_prior_confidence`），或稀疏融合且置信度达标 | `ACCEPTED`，`capacity_units = 1` |
+| `EXIT_DISPATCH` | Mahalanobis / 物理边界 OOD、城市兜底置信度不足、缺少区域覆盖、实时窗口未结算、请求区域无特征 | `EXITED`，`capacity_units = 0`，无分数与特征 |
+
+- **窗口密封**：首次裁定按 `(stream_id, request_cutoff_ts, window_start, window_end)` 生成 `window_base_id` 并写入 `dispatch_window_seals`；此后同窗一律复用封存裁定，晚到证据不得翻转任何区域结论或已发回执。
+- **回执幂等**：`dispatch_receipts` 以 `(request_id, window_base_id)` 唯一。重试返回原 `receipt_id`、原 `fused_feature_vector`、原 `dispatch_score`，`replayed = true` 且 `capacity_units = 0`；同一 payload 内重复请求号折叠为一次。
+- **晚到隔离**：窗口密封后到达的埋点写入 `late_arrivals`（`LATE_*` 或 `LATE_EVENT_AFTER_SEAL`），仅记录受影响请求号，不回写回执。
+
 ## 3. 退化样本原因码清单
 
 | 原因码 | 所属模块 | 触发条件 |
@@ -76,3 +90,9 @@ $$\sigma^2 = \max\left(0,\, \frac{M_{2,n}}{n}\right), \quad s_{\varepsilon} = \s
 | `CONFLICT_BLOCKED` | M3 | 候选版本生效时间窗与同族活跃版本重叠 |
 | `EMPTY_POSITIVE_BUCKET` | M2 | 区域评估桶全负样本，避免 0/0 除零 |
 | `OOD_MAHALANOBIS_AND_*` | M5 | 实时聚合偏离先验分布且突破路况物理边界，回退历史先验 |
+| `LIVE_UNSETTLED_WINDOW` | M8 | 实时聚合虽新，但区域水位线尚未结算到本窗口，禁止按实时派单 |
+| `PRIOR_CONFIDENCE_FLOOR_SHORTFALL` | M8 | 先验（尤其城市兜底）校准置信度低于分层门槛，不得带先验派单 |
+| `CITY_FALLBACK_WITHOUT_REGIONAL_COVERAGE` | M8 | 策略不允许城市全局兜底替代区域先验 |
+| `OOD_MAHALANOBIS_REJECTED` / `OOD_PHYSICAL_BOUNDS_REJECTED` | M8 | OOD 区域即使给出安全先验特征也必须退出派单 |
+| `MISSING_ZONE_FEATURE` / `TARGET_ZONE_DISTORTED` | M8 | 请求区域无裁定特征，或终点区域已失真（回退为起点区域或退出） |
+| `LATE_EVENT_AFTER_SEAL` | M8 | 窗口密封后才到达的有效窗口内事件，仅登记隔离，不回写回执 |
